@@ -159,9 +159,10 @@
   const GAS_URL = 'https://script.google.com/macros/s/AKfycbwcnSeUM8a8jocXuSMtvm8Rj4K4Vng540_DHu4EHH1HixYn3pfW9UEuD2D1svHKeXmF/exec';
 
   const STATUSES = [
-    { key: '配布済',           color: '#2e9d4f' },
-    { key: '空き家・投函禁止', color: '#d64545' }
+    { key: '配布済',           color: '#019fb5', btn: '#019fb5' },
+    { key: '空き家・投函禁止', color: '#cfcfcf', btn: '#8a8a8a' }
   ];
+  const TODO_COLOR = '#fff3a0';  // 割り当て済みで未配布の建物（薄い黄色）
   const UNDO = '取消';
   const MINE_COLOR = '#ff8c00';  // 自分の担当の枠線
   const USER_COLORS = ['#ff8c00', '#3c78d8', '#9c27b0', '#00897b', '#c2185b', '#6d4c41', '#5c6bc0', '#7cb342'];
@@ -329,13 +330,15 @@
     recColor.push('#888');
 
     map.addSource('records', { type: 'geojson', data: emptyFC() });
-    map.addLayer({ id: 'rec-fill', type: 'fill', source: 'records', paint: { 'fill-color': recColor, 'fill-opacity': 0.55 } });
+    map.addLayer({ id: 'rec-fill', type: 'fill', source: 'records', paint: { 'fill-color': recColor, 'fill-opacity': 0.8 } });
 
     map.addSource('assign', { type: 'geojson', data: emptyFC() });
     map.addLayer({ id: 'asg-fill', type: 'fill', source: 'assign',
-      paint: { 'fill-color': ['get', 'color'], 'fill-opacity': ['case', ['get', 'done'], 0, 0.18] } });
+      paint: { 'fill-color': TODO_COLOR, 'fill-opacity': ['case', ['get', 'done'], 0, 0.85] } });
+    // 配布済・空き家になった建物は枠線を消す
     map.addLayer({ id: 'asg-line', type: 'line', source: 'assign',
-      paint: { 'line-color': ['get', 'color'], 'line-width': ['case', ['get', 'focus'], 3.5, 2] } });
+      paint: { 'line-color': ['get', 'color'], 'line-width': ['case', ['get', 'focus'], 3.5, 2],
+               'line-opacity': ['case', ['get', 'done'], 0, 1] } });
 
     map.addSource('pending', { type: 'geojson', data: emptyFC() });
     map.addLayer({ id: 'pend-fill', type: 'fill', source: 'pending',
@@ -468,7 +471,7 @@
   STATUSES.forEach(s => {
     const btn = document.createElement('button');
     btn.textContent = s.key; btn.dataset.key = s.key;
-    btn.style.borderColor = s.color; btn.style.color = s.color;
+    btn.style.borderColor = s.btn; btn.style.color = s.btn;
     btn.onclick = () => selectStatus(s.key);
     $('statusBtns').appendChild(btn);
   });
@@ -477,8 +480,8 @@
     $('statusBtns').querySelectorAll('button').forEach(b => {
       const st = STATUSES.find(s => s.key === b.dataset.key), on = b.dataset.key === key;
       b.classList.toggle('on', on);
-      b.style.background = on ? st.color : '#fff';
-      b.style.color = on ? '#fff' : st.color;
+      b.style.background = on ? st.btn : '#fff';
+      b.style.color = on ? '#fff' : st.btn;
     });
     // 空き家・投函禁止なら部数は0、配布済に切り替えたら1から
     if (key === STATUSES[1].key) setCount(0);
@@ -596,7 +599,10 @@
     const me = getName();
     const counts = {};
     Object.values(latestRec).forEach(r => counts[r.status] = (counts[r.status] || 0) + 1);
-    let html = STATUSES.map(s => '<div><span class="sw" style="background:' + s.color + '"></span>' + s.key + '　' + (counts[s.key] || 0) + '棟</div>').join('');
+    const todo = Object.values(role === 'admin' ? effectiveAsg() : latestAsg)
+      .filter(a => (role === 'admin' || a.assignee === me) && !latestRec[a.id]).length;
+    let html = '<div><span class="sw" style="background:' + TODO_COLOR + ';border:1px solid #d9c96a"></span>未配布（担当あり）　' + todo + '棟</div>';
+    html += STATUSES.map(s => '<div><span class="sw" style="background:' + s.color + '"></span>' + s.key + '　' + (counts[s.key] || 0) + '棟</div>').join('');
     const copies = Object.values(latestRec).reduce((sum, r) => sum + (Number(r.count) || 0), 0);
     if (copies) html += '<div>配布部数　合計 ' + copies + '部</div>';
 

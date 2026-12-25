@@ -42,6 +42,10 @@
     .seg { display: flex; background: #eee; border-radius: 10px; padding: 3px; }
     .seg button { background: none; padding: 7px 12px; font-size: 14px; }
     .seg button.on { background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.2); font-weight: bold; }
+    #pendingBar { flex-basis: 100%; display: flex; gap: 6px; align-items: center; font-size: 13px; }
+    #pendingBar span { flex: 1; color: #b35c00; font-weight: bold; }
+    #pendingSave { background: #2e9d4f; color: #fff; font-weight: bold; padding: 8px 18px; }
+    #pendingCancel { background: #eee; padding: 8px 12px; }
     #assigneeSelect { flex: 1; min-width: 140px; width: auto; padding: 8px 10px; font-size: 15px; }
 
     /* 凡例 */
@@ -108,6 +112,11 @@
       <button id="modeAssign">割当</button>
     </div>
     <select id="assigneeSelect" class="hidden"></select>
+    <div id="pendingBar" class="hidden">
+      <span id="pendingText"></span>
+      <button id="pendingSave">保存</button>
+      <button id="pendingCancel">取消</button>
+    </div>
   </div>
 
   <div id="legend" class="card hidden"></div>
@@ -148,6 +157,7 @@
   let latestRec = {};       // 建物ID -> 最新の配布記録
   let latestAsg = {};       // 建物ID -> 最新の割り当て
   let mode = 'record';      // 'record' | 'assign'
+  let pending = {};         // 建物ID -> { item, assignee } 未保存の割り当て変更
   let current = null;       // 選択中の建物
   let mapReady = false;
 
@@ -211,6 +221,7 @@
   }
 
   function logout() {
+    clearPending();
     store('posting_key', '');
     role = ''; closeSheet(); setMode('record');
     $('menu').classList.add('hidden');
@@ -262,6 +273,8 @@
   $('modeRecord').onclick = () => setMode('record');
   $('modeAssign').onclick = () => setMode('assign');
   function setMode(m) {
+    if (m !== 'assign' && hasPending() && !confirm('保存していない割り当てがあります。破棄しますか？')) return;
+    if (m !== 'assign') clearPending();
     mode = m;
     $('modeRecord').classList.toggle('on', m === 'record');
     $('modeAssign').classList.toggle('on', m === 'assign');
@@ -307,6 +320,12 @@
     map.addLayer({ id: 'asg-line', type: 'line', source: 'assign',
       paint: { 'line-color': ['get', 'color'], 'line-width': ['case', ['get', 'focus'], 3.5, 2] } });
 
+    map.addSource('pending', { type: 'geojson', data: emptyFC() });
+    map.addLayer({ id: 'pend-fill', type: 'fill', source: 'pending',
+      paint: { 'fill-color': ['get', 'color'], 'fill-opacity': 0.35 } });
+    map.addLayer({ id: 'pend-line', type: 'line', source: 'pending',
+      paint: { 'line-color': '#000', 'line-width': 2.5, 'line-dasharray': [1.5, 1] } });
+
     map.addSource('selected', { type: 'geojson', data: emptyFC() });
     map.addLayer({ id: 'sel-line', type: 'line', source: 'selected',
       paint: { 'line-color': '#000', 'line-width': 3, 'line-dasharray': [2, 1] } });
@@ -321,7 +340,7 @@
     let t;
     if (map.getZoom() < MIN_SELECT_ZOOM) t = 'ズームすると建物を選べます';
     else if (mode === 'assign') t = $('assigneeSelect').value
-      ? '建物をタップして「' + $('assigneeSelect').value + '」に割り当て／解除'
+      ? '建物を選んで「保存」（' + $('assigneeSelect').value + ' に割当／もう一度で解除）'
       : '上で担当者を選んでください';
     else t = '建物をタップして記録';
     $('hint').textContent = t;
@@ -340,7 +359,7 @@
 
   // 記録済み・割当済みの建物を優先して選ぶ（IDがぶれないように）
   function pickBuilding(point) {
-    const known = map.queryRenderedFeatures(point, { layers: ['asg-fill', 'rec-fill'] });
+    const known = map.queryRenderedFeatures(point, { layers: ['pend-fill', 'asg-fill', 'rec-fill'] });
     if (known.length) {
       const p = known[0].properties;
       return { id: p.id, lat: p.lat, lng: p.lng, shape: JSON.stringify(known[0].geometry) };
@@ -372,20 +391,60 @@
     return [x / (6 * a), y / (6 * a)];
   }
 
-  // ===== 管理者：割り当て =====
+  // ===== 管理者：割り当て（保存を押すまで確定しない） =====
+  const savedAssignee = id => (latestAsg[id] && latestAsg[id].assignee) || '';
+  const hasPending = () => Object.keys(pending).length > 0;
+  function effectiveAssignee(id) { return pending[id] ? pending[id].assignee : savedAssignee(id); }
+  function effectiveAsg() {
+    const m = Object.assign({}, latestAsg);
+    Object.keys(pending).forEach(id => {
+      const p = pending[id];
+      if (p.assignee) m[id] = Object.assign({}, p.item, { assignee: p.assignee });
+      else delete m[id];
+    });
+    return m;
+  }
+
   function toggleAssign(b) {
     const who = $('assigneeSelect').value;
     if (!who) { toast('先に担当者を選んでください'); return; }
-    const cur = latestAsg[b.id];
-    const assignee = cur && cur.assignee === who ? '' : who;  // 同じ人なら解除、それ以外は割り当て
-    const item = { id: b.id, lat: b.lat, lng: b.lng, shape: b.shape };
-    applyAsg(Object.assign({ assignee: assignee, time: Date.now() }, item));
-    render();
-    toast(assignee ? who + ' に割り当てました' : '割り当てを解除しました');
-    apiPost('assign', { items: [item], assignee: assignee, by: getName() })
-      .then(r => { if (!r.ok) { toast('保存できませんでした：' + r.error); loadAll(); } })
-      .catch(() => { toast('保存に失敗（通信エラー）'); loadAll(); });
+    const next = effectiveAssignee(b.id) === who ? '' : who;  // 同じ人なら解除、それ以外は割り当て
+    if (next === savedAssignee(b.id)) delete pending[b.id];   // 保存済みの状態に戻った
+    else pending[b.id] = { item: { id: b.id, lat: b.lat, lng: b.lng, shape: b.shape }, assignee: next };
+    render(); updatePendingBar();
   }
+
+  function updatePendingBar() {
+    const list = Object.values(pending);
+    $('pendingBar').classList.toggle('hidden', !list.length);
+    const add = list.filter(p => p.assignee).length, del = list.length - add;
+    $('pendingText').textContent = '未保存：割当 ' + add + '棟' + (del ? '／解除 ' + del + '棟' : '');
+  }
+  function clearPending() { pending = {}; updatePendingBar(); render(); }
+
+  $('pendingCancel').onclick = () => { if (confirm('保存していない変更を取り消しますか？')) clearPending(); };
+  $('pendingSave').onclick = async () => {
+    const groups = {};
+    Object.values(pending).forEach(p => (groups[p.assignee] = groups[p.assignee] || []).push(p.item));
+    $('pendingSave').disabled = true; $('pendingSave').textContent = '保存中…';
+    try {
+      for (const assignee of Object.keys(groups)) {
+        const r = await apiPost('assign', { items: groups[assignee], assignee: assignee, by: getName() });
+        if (!r.ok) throw new Error(r.error === 'forbidden' ? '管理者の合言葉でログインしてください' : r.error);
+        groups[assignee].forEach(item => {
+          applyAsg(Object.assign({}, item, { assignee: assignee, time: r.time }));
+          delete pending[item.id];
+        });
+      }
+      toast('割り当てを保存しました');
+    } catch (e) {
+      toast('保存できませんでした：' + e.message);
+    } finally {
+      $('pendingSave').disabled = false; $('pendingSave').textContent = '保存';
+      updatePendingBar(); render();
+    }
+  };
+  window.addEventListener('beforeunload', e => { if (hasPending()) { e.preventDefault(); e.returnValue = ''; } });
 
   // ===== 記録シート =====
   STATUSES.forEach(s => {
@@ -477,7 +536,8 @@
 
     // メンバー（記録モード）は自分の担当だけ、管理者は全員分を表示
     const showAll = role === 'admin';
-    const asgFeatures = Object.values(latestAsg)
+    const asgMap = showAll ? effectiveAsg() : latestAsg;
+    const asgFeatures = Object.values(asgMap)
       .filter(a => showAll || a.assignee === me)
       .map(a => ({ type: 'Feature', geometry: geomOf(a), properties: {
         id: a.id, lat: a.lat, lng: a.lng, assignee: a.assignee,
@@ -486,6 +546,10 @@
         focus: focusUser ? a.assignee === focusUser : a.assignee === me
       } }));
     map.getSource('assign').setData({ type: 'FeatureCollection', features: asgFeatures });
+    map.getSource('pending').setData({ type: 'FeatureCollection',
+      features: Object.values(pending).map(p => ({ type: 'Feature', geometry: geomOf(p.item), properties: {
+        id: p.item.id, lat: p.item.lat, lng: p.item.lng,
+        color: p.assignee ? userColor(p.assignee) : '#999' } })) });
     renderLegend();
   }
 
@@ -499,7 +563,7 @@
 
     if (role === 'admin') {
       const per = {};
-      Object.values(latestAsg).forEach(a => {
+      Object.values(effectiveAsg()).forEach(a => {
         per[a.assignee] = per[a.assignee] || { all: 0, done: 0 };
         per[a.assignee].all++; if (latestRec[a.id]) per[a.assignee].done++;
       });

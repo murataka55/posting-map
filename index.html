@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <title>ポスティング記録</title>
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script src="https://unpkg.com/pmtiles@3.2.1/dist/pmtiles.js"></script>
+  <style>
+    html, body { margin: 0; height: 100%; font-family: sans-serif; }
+    #map { position: absolute; inset: 0; }
+    #topbar {
+      position: absolute; top: 8px; left: 8px; right: 56px; z-index: 2;
+      display: flex; gap: 6px; align-items: center;
+    }
+    #topbar .box {
+      background: #fff; border-radius: 8px; padding: 6px 10px;
+      box-shadow: 0 1px 4px rgba(0,0,0,.3); font-size: 13px;
+    }
+    #hint { flex: 1; }
+    button { font-size: 15px; border: none; border-radius: 8px; padding: 10px 12px; cursor: pointer; }
+    #legend { position: absolute; bottom: 24px; left: 8px; z-index: 2; background: #fff;
+      border-radius: 8px; padding: 6px 10px; font-size: 12px; box-shadow: 0 1px 4px rgba(0,0,0,.3); }
+    .sw { display: inline-block; width: 12px; height: 12px; border-radius: 2px; vertical-align: middle; margin-right: 4px; }
+    #sheet {
+      position: absolute; left: 0; right: 0; bottom: 0; z-index: 3; background: #fff;
+      border-radius: 14px 14px 0 0; box-shadow: 0 -2px 10px rgba(0,0,0,.3);
+      padding: 14px; transform: translateY(110%); transition: transform .2s;
+    }
+    #sheet.open { transform: translateY(0); }
+    #sheet h3 { margin: 0 0 6px; font-size: 16px; }
+    #sheet .info { font-size: 12px; color: #555; margin-bottom: 10px; }
+    .statusBtns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+    .statusBtns button { color: #fff; font-weight: bold; }
+    .row { display: flex; gap: 8px; margin-bottom: 10px; }
+    .row input { flex: 1; font-size: 15px; padding: 8px; border: 1px solid #ccc; border-radius: 8px; }
+    #toast { position: absolute; top: 56px; left: 50%; transform: translateX(-50%); z-index: 4;
+      background: rgba(0,0,0,.8); color: #fff; padding: 8px 14px; border-radius: 8px; font-size: 13px; display: none; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <div id="topbar">
+    <div class="box" id="hint">読み込み中…</div>
+    <button class="box" id="reloadBtn" title="他のメンバーの記録を反映">↻</button>
+    <button class="box" id="nameBtn">名前</button>
+  </div>
+
+  <div id="legend"></div>
+  <div id="toast"></div>
+
+  <div id="sheet">
+    <h3 id="sheetTitle">建物</h3>
+    <div class="info" id="sheetInfo"></div>
+    <div class="statusBtns" id="statusBtns"></div>
+    <div class="row">
+      <input id="countInput" type="number" inputmode="numeric" placeholder="部数（任意）">
+      <input id="memoInput" type="text" placeholder="メモ（任意）">
+    </div>
+    <div class="row">
+      <button id="undoBtn" style="flex:1;background:#eee;">記録を取り消す</button>
+      <button id="closeBtn" style="flex:1;background:#eee;">閉じる</button>
+    </div>
+  </div>
+
+<script>
+  // ===== 設定 =====
+  // GASのウェブアプリURL（/exec で終わるもの）を貼り付けてください
+  const GAS_URL = 'PASTE_YOUR_GAS_EXEC_URL_HERE';
+
+  const STATUSES = [
+    { key: '配布済',   color: '#2e9d4f' },
+    { key: '投函禁止', color: '#d64545' },
+    { key: '不在・空き家', color: '#e39b2d' },
+    { key: '要再訪',   color: '#3c78d8' }
+  ];
+  const UNDO = '取消';
+  const MIN_SELECT_ZOOM = 16;          // これ未満では建物を選べない
+  const CENTER = [139.6364, 35.6995];  // 杉並区役所付近 [経度, 緯度]
+
+  // ===== 状態 =====
+  let latestById = {};   // 建物ID -> 最新の記録
+  let current = null;    // 選択中の建物 {id, lat, lng, shape}
+
+  // ===== 端末への保存 =====
+  const mem = {};
+  function load(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return mem[k] || ''; } }
+  function store(k, v) { try { localStorage.setItem(k, v); } catch (e) { mem[k] = v; } }
+
+  // ===== 合言葉 =====
+  function getKey() { return load('posting_key'); }
+  function askKey(msg) {
+    const k = prompt(msg || 'チームの合言葉を入力してください', '');
+    if (k !== null && k.trim()) store('posting_key', k.trim());
+    return getKey();
+  }
+
+  // ===== GASとの通信 =====
+  async function apiList() {
+    const url = GAS_URL + '?action=list&key=' + encodeURIComponent(getKey());
+    const res = await fetch(url);
+    return res.json();
+  }
+  async function apiSave(rec) {
+    const res = await fetch(GAS_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // プリフライトを避ける
+      body: JSON.stringify({ key: getKey(), action: 'save', rec: rec })
+    });
+    return res.json();
+  }
+
+  // ===== 名前（端末に保存） =====
+  function getName() { return load('posting_name'); }
+  function setName(n) { store('posting_name', n); }
+  function askName() {
+    const n = prompt('記録者名を入力してください', getName());
+    if (n !== null && n.trim()) setName(n.trim());
+    document.getElementById('nameBtn').textContent = getName() || '名前';
+  }
+  document.getElementById('nameBtn').onclick = askName;
+  document.getElementById('nameBtn').textContent = getName() || '名前';
+
+  // ===== 地図 =====
+  const protocol = new pmtiles.Protocol();
+  maplibregl.addProtocol('pmtiles', protocol.tile);
+
+  const map = new maplibregl.Map({
+    container: 'map',
+    style: 'https://gsi-cyberjapan.github.io/optimal_bvmap/style/std.json',
+    center: CENTER,
+    zoom: 16,
+    maxZoom: 20,
+    attributionControl: { customAttribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank">国土地理院</a>' }
+  });
+  map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+  const geo = new maplibregl.GeolocateControl({
+    positionOptions: { enableHighAccuracy: true },
+    trackUserLocation: true
+  });
+  map.addControl(geo, 'top-right');
+
+  map.on('load', function () {
+    map.addSource('records', { type: 'geojson', data: emptyFC() });
+    const colorExpr = ['match', ['get', 'status']];
+    STATUSES.forEach(s => colorExpr.push(s.key, s.color));
+    colorExpr.push('#888');
+    map.addLayer({ id: 'rec-fill', type: 'fill', source: 'records',
+      paint: { 'fill-color': colorExpr, 'fill-opacity': 0.55 } });
+    map.addLayer({ id: 'rec-line', type: 'line', source: 'records',
+      paint: { 'line-color': colorExpr, 'line-width': 2 } });
+
+    map.addSource('selected', { type: 'geojson', data: emptyFC() });
+    map.addLayer({ id: 'sel-line', type: 'line', source: 'selected',
+      paint: { 'line-color': '#000', 'line-width': 3, 'line-dasharray': [2, 1] } });
+
+    geo.trigger(); // 起動時に現在地へ
+    loadRecords();
+    updateHint();
+  });
+  map.on('zoomend', updateHint);
+
+  function updateHint() {
+    document.getElementById('hint').textContent =
+      map.getZoom() >= MIN_SELECT_ZOOM ? '建物をタップして記録' : 'ズームすると建物を選べます';
+  }
+
+  // ===== 建物の選択 =====
+  map.on('click', function (e) {
+    if (map.getZoom() < MIN_SELECT_ZOOM) { toast('もう少しズームしてください'); return; }
+
+    // 1) 記録済みの建物を優先（IDがぶれないように）
+    const rec = map.queryRenderedFeatures(e.point, { layers: ['rec-fill'] });
+    if (rec.length) {
+      const p = rec[0].properties;
+      openSheet({ id: p.id, lat: p.lat, lng: p.lng, shape: JSON.stringify(rec[0].geometry) });
+      return;
+    }
+    // 2) 地理院ベクトルタイルの建物（source-layer: BldA）
+    const blds = map.queryRenderedFeatures(e.point).filter(f => f.sourceLayer === 'BldA');
+    if (!blds.length) { closeSheet(); return; }
+    const g = blds[0].geometry;
+    const ring = g.type === 'Polygon' ? g.coordinates[0] : g.coordinates[0][0];
+    const c = centroid(ring);
+    const id = c[1].toFixed(5) + '_' + c[0].toFixed(5);
+    openSheet({ id: id, lat: +c[1].toFixed(6), lng: +c[0].toFixed(6),
+      shape: JSON.stringify({ type: 'Polygon', coordinates: [ring.map(p => [+p[0].toFixed(7), +p[1].toFixed(7)])] }) });
+  });
+
+  function centroid(ring) {
+    // 多角形の面積重心（失敗時は頂点平均）
+    let a = 0, x = 0, y = 0;
+    for (let i = 0, n = ring.length - 1; i < n; i++) {
+      const [x0, y0] = ring[i], [x1, y1] = ring[i + 1];
+      const f = x0 * y1 - x1 * y0;
+      a += f; x += (x0 + x1) * f; y += (y0 + y1) * f;
+    }
+    if (Math.abs(a) < 1e-14) {
+      const s = ring.reduce((acc, p) => [acc[0] + p[0], acc[1] + p[1]], [0, 0]);
+      return [s[0] / ring.length, s[1] / ring.length];
+    }
+    a *= 0.5;
+    return [x / (6 * a), y / (6 * a)];
+  }
+
+  // ===== 下部シート =====
+  const statusBtns = document.getElementById('statusBtns');
+  STATUSES.forEach(s => {
+    const b = document.createElement('button');
+    b.textContent = s.key; b.style.background = s.color;
+    b.onclick = () => save(s.key);
+    statusBtns.appendChild(b);
+  });
+  document.getElementById('undoBtn').onclick = () => save(UNDO);
+  document.getElementById('closeBtn').onclick = closeSheet;
+
+  function openSheet(b) {
+    current = b;
+    const last = latestById[b.id];
+    document.getElementById('sheetTitle').textContent = last ? '記録済み：' + last.status : '未記録の建物';
+    document.getElementById('sheetInfo').textContent = last
+      ? new Date(last.time).toLocaleString('ja-JP') + '　' + last.user + (last.memo ? '　「' + last.memo + '」' : '')
+      : 'ID: ' + b.id;
+    document.getElementById('undoBtn').style.display = last ? '' : 'none';
+    document.getElementById('countInput').value = '';
+    document.getElementById('memoInput').value = '';
+    map.getSource('selected').setData({ type: 'FeatureCollection',
+      features: [{ type: 'Feature', geometry: JSON.parse(b.shape), properties: {} }] });
+    document.getElementById('sheet').classList.add('open');
+  }
+  function closeSheet() {
+    current = null;
+    document.getElementById('sheet').classList.remove('open');
+    if (map.getSource('selected')) map.getSource('selected').setData(emptyFC());
+  }
+
+  // ===== 保存（画面を先に更新し、裏で送信） =====
+  function save(status) {
+    if (!current) return;
+    if (!getName()) { askName(); if (!getName()) return; }
+    const rec = {
+      id: current.id, lat: current.lat, lng: current.lng, status: status,
+      count: document.getElementById('countInput').value,
+      memo: document.getElementById('memoInput').value,
+      shape: current.shape, user: getName(), time: Date.now()
+    };
+    applyRecord(rec);
+    render();
+    closeSheet();
+    toast(status === UNDO ? '取り消しました' : status + ' を記録中…');
+    apiSave(rec)
+      .then(r => {
+        if (r.ok) { toast(status === UNDO ? '取り消しを保存しました' : '保存しました'); return; }
+        if (r.error === 'auth') askKey('合言葉が違います。もう一度入力してください');
+        toast('保存できませんでした：' + r.error);
+        loadRecords();
+      })
+      .catch(err => { toast('保存に失敗（通信エラー）'); loadRecords(); });
+  }
+
+  // ===== 記録の読み込み・表示 =====
+  document.getElementById('reloadBtn').onclick = () => loadRecords();
+  function loadRecords(retry) {
+    if (GAS_URL.indexOf('PASTE_') === 0) { toast('GAS_URL が未設定です'); return; }
+    if (!getKey() && !askKey()) { toast('合言葉が必要です'); return; }
+    apiList()
+      .then(r => {
+        if (!r.ok) {
+          if (r.error === 'auth' && !retry) { askKey('合言葉が違います。もう一度入力してください'); return loadRecords(true); }
+          toast('読み込めませんでした：' + r.error); return;
+        }
+        latestById = {};
+        r.records.sort((a, b) => a.time - b.time).forEach(applyRecord);
+        render();
+        toast('記録を読み込みました（' + Object.keys(latestById).length + '棟）');
+      })
+      .catch(() => toast('読み込み失敗（通信エラー）'));
+  }
+  function applyRecord(r) {
+    if (r.status === UNDO) delete latestById[r.id];
+    else latestById[r.id] = r;
+  }
+  function render() {
+    const features = [];
+    Object.values(latestById).forEach(r => {
+      let geom;
+      try { geom = JSON.parse(r.shape); } catch (e) { geom = null; }
+      if (!geom) geom = { type: 'Point', coordinates: [r.lng, r.lat] };
+      features.push({ type: 'Feature', geometry: geom,
+        properties: { id: r.id, lat: r.lat, lng: r.lng, status: r.status } });
+    });
+    if (map.getSource('records')) map.getSource('records').setData({ type: 'FeatureCollection', features: features });
+    renderLegend();
+  }
+  function renderLegend() {
+    const counts = {};
+    Object.values(latestById).forEach(r => counts[r.status] = (counts[r.status] || 0) + 1);
+    document.getElementById('legend').innerHTML = STATUSES.map(s =>
+      '<div><span class="sw" style="background:' + s.color + '"></span>' + s.key + '　' + (counts[s.key] || 0) + '</div>'
+    ).join('');
+  }
+
+  // ===== 小物 =====
+  function emptyFC() { return { type: 'FeatureCollection', features: [] }; }
+  let toastTimer;
+  function toast(msg) {
+    const t = document.getElementById('toast');
+    t.textContent = msg; t.style.display = 'block';
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.display = 'none', 2500);
+  }
+</script>
+</body>
+</html>

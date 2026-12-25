@@ -49,7 +49,13 @@
     #assigneeSelect { flex: 1; min-width: 140px; width: auto; padding: 8px 10px; font-size: 15px; }
 
     /* 凡例 */
-    #legend { position: absolute; bottom: 24px; left: 8px; z-index: 2; padding: 8px 12px; font-size: 12px; line-height: 1.7; max-width: 70%; }
+    #legendWrap { position: absolute; left: 0; bottom: 24px; z-index: 2; display: flex; align-items: flex-end;
+      transition: transform .25s; max-width: 80vw; }
+    #legendWrap.collapsed { transform: translateX(calc(-100% + 30px)); }
+    #legend { margin-left: 8px; padding: 8px 12px; font-size: 12px; line-height: 1.7; max-height: 45vh; overflow-y: auto; }
+    #legendToggle { width: 30px; height: 52px; padding: 0; margin-left: 4px; font-size: 14px; background: #fff;
+      border-radius: 0 10px 10px 0; box-shadow: 1px 1px 4px rgba(0,0,0,.3); color: #555; }
+    #legendWrap.collapsed #legendToggle { margin-left: 0; }
     .sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: middle; margin-right: 5px; }
     .sw.line { background: none !important; border: 3px solid; }
 
@@ -128,7 +134,10 @@
     </div>
   </div>
 
-  <div id="legend" class="card hidden"></div>
+  <div id="legendWrap" class="hidden">
+    <div id="legend" class="card"></div>
+    <button id="legendToggle" title="凡例をしまう／出す">◀</button>
+  </div>
   <div id="toast"></div>
 
   <!-- 記録シート -->
@@ -233,7 +242,7 @@
   async function afterLogin() {
     $('loginScreen').classList.add('hidden');
     $('topbar').classList.remove('hidden');
-    $('legend').classList.remove('hidden');
+    $('legendWrap').classList.remove('hidden');
     $('adminBar').classList.toggle('hidden', role !== 'admin');
     await loadAll();
     if (!getName()) openNameModal();
@@ -247,7 +256,7 @@
     $('menu').classList.add('hidden');
     $('topbar').classList.add('hidden');
     $('adminBar').classList.add('hidden');
-    $('legend').classList.add('hidden');
+    $('legendWrap').classList.add('hidden');
     $('keyInput').value = '';
     $('loginScreen').classList.remove('hidden');
   }
@@ -288,6 +297,15 @@
   function updateMenu() {
     $('menuName').textContent = (getName() || '名前未登録') + (role === 'admin' ? '（管理者）' : '');
   }
+
+  // ===== 凡例の格納 =====
+  function setLegendCollapsed(c) {
+    $('legendWrap').classList.toggle('collapsed', c);
+    $('legendToggle').textContent = c ? '▶' : '◀';
+    store('posting_legend_collapsed', c ? '1' : '');
+  }
+  $('legendToggle').onclick = () => setLegendCollapsed(!$('legendWrap').classList.contains('collapsed'));
+  setLegendCollapsed(load('posting_legend_collapsed') === '1');
 
   // ===== 管理者：モード切替 =====
   $('modeRecord').onclick = () => setMode('record');

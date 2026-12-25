@@ -119,6 +119,7 @@
     <div class="info" id="sheetInfo"></div>
     <div class="statusBtns" id="statusBtns"></div>
     <div class="row">
+      <input id="countInput" type="number" inputmode="numeric" min="0" placeholder="部数（任意）" style="flex:0 0 38%">
       <input id="memoInput" type="text" placeholder="メモ（任意）">
     </div>
     <div class="row">
@@ -402,11 +403,13 @@
     $('sheetTitle').textContent = last ? '記録済み：' + last.status : '未記録の建物';
     const info = [];
     if (asg) info.push('担当：' + asg.assignee);
+    if (last && last.count !== '' && last.count != null) info.push(last.count + '部');
     if (last) info.push(new Date(last.time).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) + ' ' + last.user);
     if (last && last.memo) info.push('「' + last.memo + '」');
     $('sheetInfo').textContent = info.join('　');
     $('undoBtn').classList.toggle('hidden', !last);
     $('memoInput').value = '';
+    $('countInput').value = '';
     map.getSource('selected').setData({ type: 'FeatureCollection',
       features: [{ type: 'Feature', geometry: JSON.parse(b.shape), properties: {} }] });
     $('sheet').classList.add('open');
@@ -421,7 +424,7 @@
     if (!current) return;
     if (!getName()) { openNameModal(); return; }
     const rec = { id: current.id, lat: current.lat, lng: current.lng, status: status,
-      memo: $('memoInput').value, shape: current.shape, user: getName(), time: Date.now() };
+      count: $('countInput').value, memo: $('memoInput').value, shape: current.shape, user: getName(), time: Date.now() };
     applyRec(rec); render(); closeSheet();
     toast(status === UNDO ? '取り消しました' : status + ' を記録中…');
     apiPost('save', { rec: rec })
@@ -491,6 +494,8 @@
     const counts = {};
     Object.values(latestRec).forEach(r => counts[r.status] = (counts[r.status] || 0) + 1);
     let html = STATUSES.map(s => '<div><span class="sw" style="background:' + s.color + '"></span>' + s.key + '　' + (counts[s.key] || 0) + '棟</div>').join('');
+    const copies = Object.values(latestRec).reduce((sum, r) => sum + (Number(r.count) || 0), 0);
+    if (copies) html += '<div>配布部数　合計 ' + copies + '部</div>';
 
     if (role === 'admin') {
       const per = {};

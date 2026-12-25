@@ -109,6 +109,11 @@ function json_(obj) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
+function count_(v) {
+  const n = parseInt(v, 10);
+  return isNaN(n) || n < 0 ? '' : Math.min(n, 9999);
+}
+
 function clean_(s, max) {
   return String(s == null ? '' : s).trim().slice(0, max);
 }
@@ -139,6 +144,7 @@ function getRecords_() {
     lat: Number(r[3]),
     lng: Number(r[4]),
     status: String(r[5]),
+    count: r[6] === '' ? '' : Number(r[6]),
     memo: String(r[7]),
     shape: String(r[8])
   }));
@@ -154,7 +160,7 @@ function saveRecord_(rec) {
     Number(rec.lat) || '',
     Number(rec.lng) || '',
     clean_(rec.status, 20),
-    '',
+    count_(rec.count),
     clean_(rec.memo, 500),
     clean_(rec.shape, 40000)
   ]);

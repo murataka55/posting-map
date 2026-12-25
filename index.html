@@ -58,6 +58,7 @@
       box-shadow: 0 -2px 10px rgba(0,0,0,.3); padding: 16px; transform: translateY(110%); transition: transform .2s; }
     #sheet.open { transform: translateY(0); }
     #sheet h3 { margin: 0 0 4px; font-size: 16px; }
+    #sheet .addr { font-size: 14px; font-weight: bold; color: #019fb5; margin-bottom: 4px; }
     #sheet .info { font-size: 12px; color: #555; margin-bottom: 12px; min-height: 16px; }
     .statusBtns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
     .statusBtns button { font-weight: bold; padding: 14px 8px; font-size: 16px; background: #fff; border: 2px solid; }
@@ -73,7 +74,7 @@
     .row button { flex: 1; background: #eee; }
 
     #toast { position: absolute; top: 110px; left: 50%; transform: translateX(-50%); z-index: 6; background: rgba(0,0,0,.8);
-      color: #fff; padding: 8px 14px; border-radius: 8px; font-size: 13px; display: none; white-space: nowrap; }
+      color: #fff; padding: 8px 14px; border-radius: 8px; font-size: 13px; display: none; max-width: 90%; text-align: center; }
   </style>
 </head>
 <body>
@@ -133,6 +134,7 @@
   <!-- 記録シート -->
   <div id="sheet">
     <h3 id="sheetTitle">建物</h3>
+    <div class="addr" id="sheetAddr"></div>
     <div class="info" id="sheetInfo"></div>
     <div class="label">① 状態を選ぶ</div>
     <div class="statusBtns" id="statusBtns"></div>
@@ -446,13 +448,13 @@
   $('pendingSave').onclick = async () => {
     const groups = {};
     Object.values(pending).forEach(p => (groups[p.assignee] = groups[p.assignee] || []).push(p.item));
-    $('pendingSave').disabled = true; $('pendingSave').textContent = '保存中…';
+    $('pendingSave').disabled = true; $('pendingSave').textContent = '保存中…（住所を取得しています）';
     try {
       for (const assignee of Object.keys(groups)) {
         const r = await apiPost('assign', { items: groups[assignee], assignee: assignee, by: getName() });
         if (!r.ok) throw new Error(r.error === 'forbidden' ? '管理者の合言葉でログインしてください' : r.error);
         groups[assignee].forEach(item => {
-          applyAsg(Object.assign({}, item, { assignee: assignee, time: r.time }));
+          applyAsg(Object.assign({}, item, { assignee: assignee, time: r.time, address: (r.addresses || {})[item.id] || '' }));
           delete pending[item.id];
         });
       }
@@ -501,6 +503,8 @@
     current = b;
     const last = latestRec[b.id], asg = latestAsg[b.id];
     $('sheetTitle').textContent = last ? '記録済み：' + last.status : '未記録の建物';
+    const addr = (last && last.address) || (asg && asg.address) || '';
+    $('sheetAddr').textContent = addr ? '📍 ' + addr : '住所は保存したときに取得します';
     const info = [];
     if (asg) info.push('担当：' + asg.assignee);
     if (last && last.count !== '' && last.count != null) info.push(last.count + '部');
@@ -530,7 +534,11 @@
     toast(status === UNDO ? '取り消しました' : status + ' を記録中…');
     apiPost('save', { rec: rec })
       .then(r => {
-        if (r.ok) { toast(status === UNDO ? '取り消しを保存しました' : '保存しました'); return; }
+        if (r.ok) {
+          if (r.address) rec.address = r.address;
+          toast(status === UNDO ? '取り消しを保存しました' : '保存しました' + (r.address ? '（' + r.address + '）' : ''));
+          return;
+        }
         if (r.error === 'auth') { toast('合言葉が変わりました。ログインし直してください'); logout(); return; }
         toast('保存できませんでした：' + r.error); loadAll();
       })

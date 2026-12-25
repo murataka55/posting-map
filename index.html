@@ -60,7 +60,15 @@
     #sheet h3 { margin: 0 0 4px; font-size: 16px; }
     #sheet .info { font-size: 12px; color: #555; margin-bottom: 12px; min-height: 16px; }
     .statusBtns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
-    .statusBtns button { color: #fff; font-weight: bold; padding: 16px 8px; font-size: 16px; }
+    .statusBtns button { font-weight: bold; padding: 14px 8px; font-size: 16px; background: #fff; border: 2px solid; }
+    .statusBtns button.on { color: #fff; }
+    .label { font-size: 12px; color: #555; margin: 0 0 4px; }
+    .stepper { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+    .stepper button { width: 52px; height: 48px; font-size: 22px; background: #eee; padding: 0; }
+    .stepper input { width: 90px; text-align: center; font-size: 20px; font-weight: bold; }
+    .stepper .quick { width: auto; height: 36px; font-size: 13px; padding: 0 10px; background: #f4f4f4; }
+    #saveBtn { width: 100%; background: #2e9d4f; color: #fff; font-weight: bold; padding: 14px; font-size: 17px; margin-bottom: 10px; }
+    #saveBtn:disabled { background: #bbb; }
     .row { display: flex; gap: 8px; margin-bottom: 10px; }
     .row button { flex: 1; background: #eee; }
 
@@ -126,11 +134,20 @@
   <div id="sheet">
     <h3 id="sheetTitle">建物</h3>
     <div class="info" id="sheetInfo"></div>
+    <div class="label">① 状態を選ぶ</div>
     <div class="statusBtns" id="statusBtns"></div>
+    <div class="label">② 部数を選ぶ</div>
+    <div class="stepper">
+      <button id="countMinus">−</button>
+      <input id="countInput" type="number" inputmode="numeric" min="0" value="1">
+      <button id="countPlus">＋</button>
+      <button class="quick" data-n="5">5</button>
+      <button class="quick" data-n="10">10</button>
+    </div>
     <div class="row">
-      <input id="countInput" type="number" inputmode="numeric" min="0" placeholder="部数（任意）" style="flex:0 0 38%">
       <input id="memoInput" type="text" placeholder="メモ（任意）">
     </div>
+    <button id="saveBtn" disabled>③ 保存</button>
     <div class="row">
       <button id="undoBtn">記録を取り消す</button>
       <button id="closeBtn">閉じる</button>
@@ -447,13 +464,34 @@
   window.addEventListener('beforeunload', e => { if (hasPending()) { e.preventDefault(); e.returnValue = ''; } });
 
   // ===== 記録シート =====
+  let selStatus = '';
   STATUSES.forEach(s => {
     const btn = document.createElement('button');
-    btn.textContent = s.key; btn.style.background = s.color;
-    btn.onclick = () => save(s.key);
+    btn.textContent = s.key; btn.dataset.key = s.key;
+    btn.style.borderColor = s.color; btn.style.color = s.color;
+    btn.onclick = () => selectStatus(s.key);
     $('statusBtns').appendChild(btn);
   });
-  $('undoBtn').onclick = () => save(UNDO);
+  function selectStatus(key) {
+    selStatus = key;
+    $('statusBtns').querySelectorAll('button').forEach(b => {
+      const st = STATUSES.find(s => s.key === b.dataset.key), on = b.dataset.key === key;
+      b.classList.toggle('on', on);
+      b.style.background = on ? st.color : '#fff';
+      b.style.color = on ? '#fff' : st.color;
+    });
+    // 空き家・投函禁止なら部数は0、配布済に切り替えたら1から
+    if (key === STATUSES[1].key) setCount(0);
+    else if (key === STATUSES[0].key && getCount() === 0) setCount(1);
+    $('saveBtn').disabled = !key;
+  }
+  const getCount = () => Math.max(0, parseInt($('countInput').value, 10) || 0);
+  function setCount(n) { $('countInput').value = Math.max(0, Math.min(9999, n)); }
+  $('countMinus').onclick = () => setCount(getCount() - 1);
+  $('countPlus').onclick = () => setCount(getCount() + 1);
+  document.querySelectorAll('.stepper .quick').forEach(b => b.onclick = () => setCount(+b.dataset.n));
+  $('saveBtn').onclick = () => { if (selStatus) save(selStatus); };
+  $('undoBtn').onclick = () => { if (confirm('この建物の記録を取り消しますか？')) save(UNDO); };
   $('closeBtn').onclick = closeSheet;
 
   function openSheet(b) {
@@ -468,7 +506,8 @@
     $('sheetInfo').textContent = info.join('　');
     $('undoBtn').classList.toggle('hidden', !last);
     $('memoInput').value = '';
-    $('countInput').value = '';
+    setCount(1);
+    selectStatus('');
     map.getSource('selected').setData({ type: 'FeatureCollection',
       features: [{ type: 'Feature', geometry: JSON.parse(b.shape), properties: {} }] });
     $('sheet').classList.add('open');
@@ -483,7 +522,7 @@
     if (!current) return;
     if (!getName()) { openNameModal(); return; }
     const rec = { id: current.id, lat: current.lat, lng: current.lng, status: status,
-      count: $('countInput').value, memo: $('memoInput').value, shape: current.shape, user: getName(), time: Date.now() };
+      count: status === UNDO ? '' : getCount(), memo: $('memoInput').value, shape: current.shape, user: getName(), time: Date.now() };
     applyRec(rec); render(); closeSheet();
     toast(status === UNDO ? '取り消しました' : status + ' を記録中…');
     apiPost('save', { rec: rec })
